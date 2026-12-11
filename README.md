@@ -11,7 +11,7 @@ project is create with `flutter create -t plugin --platforms=linux,macos,windows
 ## Features
 - All platforms: Windows x64(including win7) and arm64, Linux x64 and arm64, [embedded linux](https://github.com/sony/flutter-elinux), macOS, iOS, Android(requires flutter > 3.19 because of minSdk 21) and HarmonyOS 5.0+.
 - You can choose official implementation or this plugin's
-- Optimal render api: d3d11 for windows, metal for macOS/iOS, OpenGL for Linux, Android(Impeller support) and HarmonyOS.
+- Optimal render api: d3d11 for windows, metal for macOS/iOS, OpenGL for Linux, Android(Impeller support) and HarmonyOS. Android and HarmonyOS also support Vulkan.
 - Hardware decoders are enabled by default
 - Dolby Vision including profile 5 and profile 7 FEL support on all platforms
 - Minimal code change for existing [Video Player](https://pub.dev/packages/video_player) apps
@@ -46,6 +46,36 @@ fvp.registerWith(options: {
     //'lowLatency': 1, // optional for network streams
     }); // windows
 ```
+
+On Android and HarmonyOS, enable Vulkan video rendering with:
+
+```dart
+fvp.registerWith(options: {'vulkan': true});
+```
+
+Vulkan is disabled by default.
+
+On Android, `VideoViewType.platformView` displays video through a `SurfaceView`. It also supports Vulkan when `vulkan` is enabled:
+
+```dart
+import 'package:video_player/video_player.dart';
+
+fvp.registerWith(options: {'vulkan': true});
+final controller = VideoPlayerController.networkUrl(
+  Uri.parse('https://example.com/video.mp4'),
+  viewType: VideoViewType.platformView,
+);
+```
+
+The default view type is `VideoViewType.textureView`.
+
+On Android, `tunnel` is disabled by default. Enable it to send MediaCodec decoder output directly to the video surface:
+
+```dart
+fvp.registerWith(options: {'tunnel': true});
+```
+
+This works with both texture and platform views. It bypasses the OpenGL or Vulkan video renderer, so `tunnel` takes precedence when both options are enabled. Features that require the renderer, including HDR tone mapping and snapshots, are unavailable, and codec support is more limited. With a platform view, the surface uses the video size instead of the `maxWidth` and `maxHeight` limits; on TVs this can allow video to display at the panel's native resolution even when the UI runs at a lower resolution.
 
 [The document](https://pub.dev/documentation/fvp/latest/fvp/registerWith.html) lists all options for `registerWith()`
 
