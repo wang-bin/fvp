@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 WangBin <wbsecg1 at gmail.com>
+ * AI participated
  */
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
@@ -7,6 +8,7 @@
 #include <napi/native_api.h>
 #include <native_window/external_window.h>
 #include <rawfile/raw_file_manager.h>
+#include <vulkan/vulkan.h> // before any mdk header
 #include <mdk/Player.h>
 #include <iostream>
 #include <unordered_map>
@@ -26,11 +28,11 @@ public:
 
 static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
 
-// nativeSetSurface(playerHandle: number, texId: number, surfaceId: number, w: number, h: number): void
+// nativeSetSurface(playerHandle: number, texId: number, surfaceId: number, w: number, h: number, vulkan: boolean): void
 static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
 {
-    size_t argc = 5;
-    napi_value args[5];
+    size_t argc = 6;
+    napi_value args[6];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
 
     int64_t playerHandle = 0;
@@ -45,6 +47,10 @@ static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
     int32_t w = 0, h = 0;
     napi_get_value_int32(env, args[3], &w);
     napi_get_value_int32(env, args[4], &h);
+
+    bool vulkan = false;
+    if (argc > 5)
+        napi_get_value_bool(env, args[5], &vulkan);
 
     if (!playerHandle || !surfaceId) {
         if (auto it = players.find(texId); it != players.end()) {
@@ -73,6 +79,10 @@ static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
     }
 
     player->window = window;
+    if (vulkan) {
+        mdk::VulkanRenderAPI api{};
+        player->setRenderAPI(&api, window);
+    }
     player->updateNativeSurface(window, w, h);
     players[texId] = player;
 
