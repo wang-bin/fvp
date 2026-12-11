@@ -1,4 +1,5 @@
 // Copyright 2022-2026 Wang Bin. All rights reserved.
+// AI participated
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 import 'dart:async';
@@ -201,7 +202,7 @@ class Player {
   /// Texture will be created when media is loaded and mediaInfo.video is not empty.
   /// If both [width] and [height] are null, texture size is video frame size, otherwise is requested size.
   Future<int> updateTexture(
-      {int? width, int? height, bool? tunnel, bool? fit}) async {
+      {int? width, int? height, bool? tunnel, bool? vulkan, bool? fit}) async {
     if ((textureId.value ?? -1) >= 0) {
       await FvpPlatform.instance.releaseTexture(nativeHandle, textureId.value!);
       textureId.value = null;
@@ -218,7 +219,8 @@ class Player {
     if (width == null && height == null) {
       // original size
       textureId.value = await FvpPlatform.instance.createTexture(nativeHandle,
-          size.width.toInt(), size.height.toInt(), tunnel ?? false);
+          size.width.toInt(), size.height.toInt(), tunnel ?? false,
+          vulkan: vulkan ?? false);
       return textureId.value!;
     }
     if (width != null && height != null && width > 0 && height > 0) {
@@ -232,7 +234,8 @@ class Player {
         }
       }
       textureId.value = await FvpPlatform.instance
-          .createTexture(nativeHandle, width, height, tunnel ?? false);
+          .createTexture(nativeHandle, width, height, tunnel ?? false,
+              vulkan: vulkan ?? false);
       return textureId.value!;
     }
     // release texture if width or height <= 0

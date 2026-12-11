@@ -1,12 +1,13 @@
 /*
  * Copyright (c) 2023-2026 WangBin <wbsecg1 at gmail.com>
+ * AI participated
  */
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 #include <jni.h>
 #include <android/native_window_jni.h>
 #include <android/log.h>
-//#include <vulkan/vulkan.h> // before any mdk header
+#include <vulkan/vulkan.h> // before any mdk header
 #include <mdk/Player.h>
 #include <mdk/MediaInfo.h>
 #include <cassert>
@@ -59,7 +60,7 @@ void JNI_OnUnload(JavaVM *vm, void *reserved) {
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, jlong player_handle,
-                                                    jlong tex_id, jobject surface, jint w, jint h, jboolean tunnel) {
+                                                    jlong tex_id, jobject surface, jint w, jint h, jboolean tunnel, jboolean vulkan) {
     if (!player_handle || !surface) {
         if (auto it = players.find(tex_id); it != players.end()) {
             auto& player = it->second;
@@ -98,6 +99,10 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
             {"AMediaCodec:dv=1:image=0:surface=" + std::to_string((intptr_t)player->surface)});
     } else {
         player->surface = env->NewGlobalRef(surface);
+        if (vulkan) {
+            mdk::VulkanRenderAPI api{};
+            player->setRenderAPI(&api, player->surface);
+        }
         player->updateNativeSurface(player->surface, w, h);
         player->vo_opaque = player->surface;
     }

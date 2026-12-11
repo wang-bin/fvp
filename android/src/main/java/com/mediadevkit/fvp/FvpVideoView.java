@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 WangBin <wbsecg1 at gmail.com>
+ * AI participated
  */
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
@@ -39,6 +40,7 @@ public class FvpVideoView implements PlatformView, SurfaceHolder.Callback {
     private final int videoWidth;
     private final int videoHeight;
     private final boolean tunnel;
+    private final boolean vulkan;
     private boolean released = false;
     // Last size sent natively; setFixedSize makes most callbacks a no-op.
     private int surfaceWidth;
@@ -49,6 +51,7 @@ public class FvpVideoView implements PlatformView, SurfaceHolder.Callback {
         videoWidth = ((Number) params.get("width")).intValue();
         videoHeight = ((Number) params.get("height")).intValue();
         tunnel = Boolean.TRUE.equals(params.get("tunnel"));
+        vulkan = Boolean.TRUE.equals(params.get("vulkan"));
         surfaceId = -1000L - viewId;
         surfaceView = new SurfaceView(context);
         if (videoWidth > 0 && videoHeight > 0) {
@@ -67,7 +70,7 @@ public class FvpVideoView implements PlatformView, SurfaceHolder.Callback {
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         Log.i("FvpPlugin", "FvpVideoView surfaceCreated, video " + videoWidth + "x" + videoHeight + ", tunnel " + tunnel);
-        FvpPlugin.nativeSetSurface(playerHandle, surfaceId, holder.getSurface(), videoWidth, videoHeight, tunnel);
+        FvpPlugin.nativeSetSurface(playerHandle, surfaceId, holder.getSurface(), videoWidth, videoHeight, tunnel, vulkan);
         surfaceWidth = videoWidth;
         surfaceHeight = videoHeight;
         released = false;
@@ -101,6 +104,6 @@ public class FvpVideoView implements PlatformView, SurfaceHolder.Callback {
             return;
         }
         released = true;
-        FvpPlugin.nativeSetSurface(0, surfaceId, null, -1, -1, tunnel);
+        FvpPlugin.nativeSetSurface(0, surfaceId, null, -1, -1, tunnel, vulkan);
     }
 }

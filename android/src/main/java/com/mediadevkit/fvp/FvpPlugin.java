@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2023-2026 WangBin <wbsecg1 at gmail.com>
+ * AI participated
  */
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
@@ -71,6 +72,7 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
       final int width = (int)call.argument("width");
       final int height = (int)call.argument("height");
       final boolean tunnel = (boolean)call.argument("tunnel");
+      final boolean vulkan = Boolean.TRUE.equals(call.argument("vulkan"));
       TextureEntry te = null;
       Surface surface = null;
       final SurfaceProducer sp = impeller ? texRegistry.createSurfaceProducer() : null;
@@ -86,7 +88,7 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
         te = ste;
       }
       final long texId = te.id();
-      nativeSetSurface(handle, texId, surface, width, height, tunnel);
+      nativeSetSurface(handle, texId, surface, width, height, tunnel, vulkan);
       textures.put(texId, te);
       surfaces.put(texId, surface);
       result.success(texId);
@@ -101,14 +103,14 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
                     final Surface newSurface = sp.getSurface();
                     surfaces.put(texId, newSurface);
                     // will do nothing if same surface
-                    nativeSetSurface(handle, texId, newSurface, width, height, tunnel);
+                    nativeSetSurface(handle, texId, newSurface, width, height, tunnel, vulkan);
                   }
 
                   @Override
                   public void onSurfaceCleanup() {
                     Log.d("FvpPlugin", "SurfaceProducer.onSurfaceCleanup for textureId " + texId);
                     textures.remove(texId);
-                    nativeSetSurface(handle, texId, null, 0, 0, tunnel);
+                    nativeSetSurface(handle, texId, null, 0, 0, tunnel, vulkan);
                   }
                 }
         );
@@ -117,7 +119,7 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
     } else if (call.method.equals("ReleaseRT")) {
       final int texId = call.argument("texture"); // 32bit int, 0, 1, 2 .... but SurfaceTexture.id() is long
       final long texId64 = texId; // MUST cast texId to long, otherwise remove() error
-      nativeSetSurface(0, texId, null, -1, -1, false);
+      nativeSetSurface(0, texId, null, -1, -1, false, false);
       TextureEntry te = textures.get(texId64);
       if (te == null) {
         Log.w("FvpPlugin", "onMethodCall: ReleaseRT texId not found: " + texId);
@@ -144,7 +146,7 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
   public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
     channel.setMethodCallHandler(null);
     Log.i("FvpPlugin", "onDetachedFromEngine: ");
-    for (long texId : textures.keySet()) { nativeSetSurface(0, texId, null, -1, -1, false);}
+    for (long texId : textures.keySet()) { nativeSetSurface(0, texId, null, -1, -1, false, false);}
     surfaces = null;
     textures = null;
   }
@@ -153,7 +155,7 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
     \param playerHandle null to destroy
     \param texId a TextureRegistry id, or a negative synthetic id for platform views (FvpVideoView)
    */
-  static native void nativeSetSurface(long playerHandle, long texId, Surface surface, int w, int h, boolean tunnel);
+  static native void nativeSetSurface(long playerHandle, long texId, Surface surface, int w, int h, boolean tunnel, boolean vulkan);
 
   /*!
     Surface size change (SurfaceHolder.Callback.surfaceChanged). Only the GL
