@@ -5,6 +5,7 @@
 
 #include "mdk/Player.h"
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -82,17 +83,22 @@ public:
             const scoped_lock lock(state->mtx);
             state->closing = true;
         }
+        callbackTypes.store(0, memory_order::release);
+        stopReplies();
+        unique_lock lock(state->mtx);
+        state->cv.wait(lock, [&]{ return state->active == 0; });
+    }
+
+    // Lets the callbacks that wait for a dart reply return without one.
+    void stopReplies() {
         for (auto& value : reply)
             value.store(false, memory_order::release);
-        callbackTypes.store(0, memory_order::release);
         for (int i = 0; i < (int)CallbackType::Count; ++i) {
             const scoped_lock lock(mtx[i]);
             data[i] = {};
             dataReady[i] = true;
             cv[i].notify_all();
         }
-        unique_lock lock(state->mtx);
-        state->cv.wait(lock, [&]{ return state->active == 0; });
     }
 
     shared_ptr<CallbackState> callbackState = make_shared<CallbackState>();
@@ -104,6 +110,11 @@ public:
     condition_variable cv[int(CallbackType::Count)];
 
     mdk::State oldState = mdk::State::Stopped;
+
+    // MDK's audio decoder threads that have started and not exited, counted from "thread.audio" events.
+    mutex audioThreadMutex;
+    condition_variable audioThreadCv;
+    int audioThreads = 0;
 };
 
 static unordered_map<int64_t, shared_ptr<Player>> players;
@@ -225,6 +236,11 @@ FVP_EXPORT void MdkCallbacksRegisterPort(int64_t handle, void* post_c_object, in
         if (!callback)
             return false;
         auto p = callback.get();
+        if (e.category == "thread.audio") { // error 1: the thread starts, 0: it is about to exit
+            const scoped_lock lock(p->audioThreadMutex);
+            p->audioThreads += e.error ? 1 : -1;
+            p->audioThreadCv.notify_all();
+        }
         const auto type = int(CallbackType::Event);
         if (!(p->callbackTypes.load(memory_order::acquire) & (1 << type)))
             return false;
@@ -550,6 +566,57 @@ FVP_EXPORT void MdkCallbacksReplyType(int64_t handle, int type, const void* data
     }
     sp->dataReady[type] = true;
     sp->cv[type].notify_one();
+}
+
+// Stops the player before it is deleted, without the freeze of https://github.com/wang-bin/fvp/issues/402.
+// setState(Stopped) flushes MDK's audio renderer while the audio decoder thread may still be writing to it:
+// if that thread takes a completed buffer and then notices the flush, the completion is lost and the flush
+// waits for it forever. Unloading the media first ends the decoder threads without a flush, so the flush
+// that follows has no writer left to race with.
+// The wait ends when the audio thread reports that it is about to exit (the video thread can take a few
+// hundred ms to drain its frames), or once the reader has stopped and joined all its decoder threads: when no
+// audio thread runs yet (one could start while the media opens), or when the exit event cannot come because
+// the callbacks were removed. mdkPlayerAPI_reset() removes them, and a non-owning mdk::Player's destructor
+// calls it (fvp's TexturePlayer when its texture is released): dart tears down before releasing the texture.
+// A write finishes only once the audio output plays a buffer, and pause or buffering stop the output:
+// setState(Playing) resumes it, muted.
+// While the media is still opening, state() stays Stopped until the reader's first job and no decoder writes
+// yet: the plain stop that dispose always did is kept then.
+// When the media is unloaded, Dart gets no callback from the teardown, and since the teardown blocks the dart
+// thread, callbacks waiting for a dart reply (prepare(reply: true)) are released first, as
+// MdkCallbacksUnregisterPort() does.
+FVP_EXPORT void MdkTearDown(int64_t handle)
+{
+    const auto api = reinterpret_cast<const mdkPlayerAPI*>(handle);
+    if (api->state(api->object) != MDK_State_Stopped) {
+        const auto it = players.find(handle);
+        const auto p = it == players.cend() ? nullptr : it->second;
+        bool audioRunning = false;
+        if (p) {
+            p->callbackTypes.store(0, memory_order::release);
+            p->stopReplies();
+            const scoped_lock lock(p->audioThreadMutex);
+            audioRunning = p->audioThreads > 0;
+        }
+        api->setMute(api->object, true);
+        api->setState(api->object, MDK_State_Playing);
+        api->setPreloadImmediately(api->object, false); // required by switchBitrateSingleConnection()
+        if (api->switchBitrateSingleConnection(api->object, "", SwitchBitrateCallback{})) {
+            if (audioRunning) {
+                unique_lock lock(p->audioThreadMutex);
+                while (!p->audioThreadCv.wait_for(lock, chrono::milliseconds(5), [&] { return p->audioThreads <= 0; })) {
+                    lock.unlock(); // the event callback takes this lock: never hold it while calling into MDK
+                    const bool stopped = api->state(api->object) == MDK_State_Stopped; // waitFor() ignores its timeout
+                    lock.lock();
+                    if (stopped)
+                        break;
+                }
+            } else {
+                api->waitFor(api->object, MDK_State_Stopped, -1);
+            }
+        }
+    }
+    api->setState(api->object, MDK_State_Stopped);
 }
 
 FVP_EXPORT bool MdkPrepare(int64_t handle, int64_t pos, int64_t seekFlags, void* post_c_object, int64_t send_port)

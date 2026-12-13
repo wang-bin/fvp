@@ -178,8 +178,19 @@ class Player {
       textureId.dispose();
       return;
     }
+    // A plain stop can freeze in MDK's audio flush on Windows when the audio
+    // thread is writing at the same time (wang-bin/fvp#402): tearDown lets
+    // that thread exit before stopping. It runs before the texture is
+    // released, which removes the native callbacks it relies on.
+    final tearDown = Platform.isWindows;
+    if (tearDown) {
+      _state = PlaybackState.stopped;
+      Libfvp.tearDown(nativeHandle);
+    }
     await updateTexture(width: -1);
-    state = PlaybackState.stopped;
+    if (!tearDown) {
+      state = PlaybackState.stopped;
+    }
     Libfvp.unregisterPort(nativeHandle);
     _eventCb.close();
     Libfvp.unregisterType(nativeHandle, 0);
