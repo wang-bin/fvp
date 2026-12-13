@@ -76,9 +76,9 @@ abstract class Libfvp {
   static final replyType = instance.lookupFunction<
       Void Function(Int64, Int, Pointer<Void>),
       void Function(int, int, Pointer<Void>)>('MdkCallbacksReplyType');
-  static final tearDown =
-      instance.lookupFunction<Void Function(Int64), void Function(int)>(
-          'MdkTearDown');
+  static final tearDownAsync = instance.lookupFunction<
+      Void Function(Int64, Pointer<Void>, Int64),
+      void Function(int, Pointer<Void>, int)>('MdkTearDownAsync');
   static final prepare = instance.lookupFunction<
       Bool Function(Int64, Int64, Int64, Pointer<Void>, Int64),
       bool Function(int, int, int, Pointer<Void>, int)>('MdkPrepare');

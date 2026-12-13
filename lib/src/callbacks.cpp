@@ -582,15 +582,12 @@ FVP_EXPORT void MdkCallbacksReplyType(int64_t handle, int type, const void* data
 // setState(Playing) resumes it, muted.
 // While the media is still opening, state() stays Stopped until the reader's first job and no decoder writes
 // yet: the plain stop that dispose always did is kept then.
-// When the media is unloaded, Dart gets no callback from the teardown, and since the teardown blocks the dart
+// When the media is unloaded, Dart gets no callback from the teardown, and since MdkTearDown() blocks the dart
 // thread, callbacks waiting for a dart reply (prepare(reply: true)) are released first, as
 // MdkCallbacksUnregisterPort() does.
-FVP_EXPORT void MdkTearDown(int64_t handle)
+static void tearDown(const mdkPlayerAPI* api, const shared_ptr<Player>& p)
 {
-    const auto api = reinterpret_cast<const mdkPlayerAPI*>(handle);
     if (api->state(api->object) != MDK_State_Stopped) {
-        const auto it = players.find(handle);
-        const auto p = it == players.cend() ? nullptr : it->second;
         bool audioRunning = false;
         if (p) {
             p->callbackTypes.store(0, memory_order::release);
@@ -617,6 +614,38 @@ FVP_EXPORT void MdkTearDown(int64_t handle)
         }
     }
     api->setState(api->object, MDK_State_Stopped);
+}
+
+FVP_EXPORT void MdkTearDown(int64_t handle)
+{
+    const auto it = players.find(handle);
+    tearDown(reinterpret_cast<const mdkPlayerAPI*>(handle), it == players.cend() ? nullptr : it->second);
+}
+
+// MdkTearDown() on a thread of its own, then posts 0 to send_port.
+// No stop of MDK returns once the audio output has stopped consuming with buffers queued: when the audio
+// device goes away or the audio engine (audiodg.exe) restarts, the XAudio2 voice can stop completing buffers
+// for good, and the stop waits for every buffer still queued. The teardown then never ends and the player is
+// never deleted, but the dart thread does not wait for it.
+FVP_EXPORT void MdkTearDownAsync(int64_t handle, void* post_c_object, int64_t send_port)
+{
+    const auto api = reinterpret_cast<const mdkPlayerAPI*>(handle);
+    const auto it = players.find(handle); // players is used on the dart thread only
+    auto p = it == players.cend() ? nullptr : it->second;
+    const auto postCObject = reinterpret_cast<bool(*)(Dart_Port, Dart_CObject*)>(post_c_object);
+    const auto postGeneration = currentDartPostGeneration();
+    thread([=]() mutable {
+        tearDown(api, p);
+        p.reset(); // before dart deletes the player: a non-owning mdk::Player's destructor calls into it
+        Dart_CObject done{
+            .type = Dart_CObject_kInt64,
+            .value = {
+                .as_int64 = 0,
+            }
+        };
+        if (!postToDart(postCObject, send_port, &done, postGeneration))
+            clog << "MdkTearDownAsync postCObject error" << endl;
+    }).detach();
 }
 
 FVP_EXPORT bool MdkPrepare(int64_t handle, int64_t pos, int64_t seekFlags, void* post_c_object, int64_t send_port)

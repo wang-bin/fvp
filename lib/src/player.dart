@@ -173,19 +173,27 @@ class Player {
   void dispose() => unawaited(disposeAsync());
 
   /// Release resources and wait for native teardown to finish.
+  ///
+  /// On Windows, MDK cannot stop a player whose audio output stopped playing
+  /// its queued buffers (audio device removed, audio engine restarted): such a
+  /// player is never released, and the returned future never completes.
   Future<void> disposeAsync() async {
     if (_pp == nullptr) {
       textureId.dispose();
       return;
     }
     // A plain stop can freeze in MDK's audio flush on Windows when the audio
-    // thread is writing at the same time (wang-bin/fvp#402): tearDown lets
+    // thread is writing at the same time (wang-bin/fvp#402): the teardown lets
     // that thread exit before stopping. It runs before the texture is
-    // released, which removes the native callbacks it relies on.
+    // released, which removes the native callbacks it relies on, and on a
+    // native thread, since it cannot end once the audio output is dead.
     final tearDown = Platform.isWindows;
     if (tearDown) {
       _state = PlaybackState.stopped;
-      Libfvp.tearDown(nativeHandle);
+      final done = ReceivePort();
+      Libfvp.tearDownAsync(nativeHandle, NativeApi.postCObject.cast(),
+          done.sendPort.nativePort);
+      await done.first;
     }
     await updateTexture(width: -1);
     if (!tearDown) {
