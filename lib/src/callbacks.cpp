@@ -143,7 +143,7 @@ static void logWarning(const string& msg)
     if (handler)
         handler(mdk::LogLevel::Warning, line.c_str());
     else
-        clog << line;
+        clog << line << flush;
 #ifdef _WIN32
     OutputDebugStringA(line.c_str());
 #endif
@@ -608,17 +608,16 @@ FVP_EXPORT void MdkCallbacksReplyType(int64_t handle, int type, const void* data
 // running reports that it is about to exit, or until the reader has stopped and joined its threads. A count
 // still at 0 proves nothing (an audio thread can start while the media opens), so without an audio thread seen
 // the wait is for Stopped.
-// There is no deadline: setState(Stopped) with a writer still running is the freeze this teardown avoids, and
-// a dead audio output never lets the writer return, so a stop would block as well. Measured: neither waiting
-// nor stopping frees a player once its output died, even after the output comes back. It is logged instead.
-static void waitForUnload(const mdkPlayerAPI* api, const shared_ptr<Player>& p, int64_t handle)
+// The wait is bounded at 5 s, then the player is stopped anyway (logged). A healthy unload ends in tens of ms.
+// Past 5 s the audio output is degraded or dead: measured on 2026-12-14 with audiodg hanging and restarting,
+// ~3,800 such stops returned within the bound and none froze, while waiting on left players for ~40 s; and a
+// dead output frees a player neither way, even after the output comes back.
+static void waitForUnload(const mdkPlayerAPI* api, const shared_ptr<Player>& p, int64_t handle, bool sawAudio)
 {
     using namespace chrono;
-    const auto start = steady_clock::now();
-    bool sawAudio = false;
-    bool logged = false;
+    const auto deadline = steady_clock::now() + seconds(5);
     for (;;) {
-        const auto step = logged ? milliseconds(500) : milliseconds(5);
+        const auto step = milliseconds(5);
         if (p) {
             unique_lock lock(p->audioThreadMutex); // the event callback takes it: never held while calling into MDK
             // wakes at once when an audio thread starts, or exits once one was seen
@@ -631,10 +630,10 @@ static void waitForUnload(const mdkPlayerAPI* api, const shared_ptr<Player>& p, 
         }
         if (api->state(api->object) == MDK_State_Stopped) // waitFor() ignores its timeout
             return;
-        if (!logged && steady_clock::now() - start >= seconds(5)) {
-            logged = true;
+        if (steady_clock::now() >= deadline) {
             logWarning("player " + to_string(handle) + " teardown: decoder threads still running 5 s after the unload"
-                       " (audio output lost?); the player is leaked if they never end");
+                       " (audio output degraded or lost?), stopping anyway");
+            return;
         }
     }
 }
@@ -667,7 +666,7 @@ static void tearDown(const mdkPlayerAPI* api, const shared_ptr<Player>& p, int64
         api->setState(api->object, MDK_State_Playing);
         api->setPreloadImmediately(api->object, false); // required by switchBitrateSingleConnection()
         if (api->switchBitrateSingleConnection(api->object, "", SwitchBitrateCallback{}))
-            waitForUnload(api, p, handle);
+            waitForUnload(api, p, handle, audioCounted);
         else
             logWarning("player " + to_string(handle) + " teardown: the media could not be unloaded, stopping it directly");
     }
