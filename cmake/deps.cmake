@@ -318,6 +318,19 @@ macro(fvp_setup_deps)
     set(FVP_PINNED_DEPS_URL "https://github.com/wang-bin/mdk-sdk/releases/download/v0.40.1")
     set(FVP_DEPS_SHA256 "80079993f308bcd0afb5b34421e9f4034dcefb6d901d0f31e23b8508d694630f")
   endif()
+  # Windows x64 uses the mdk-sdk v0.39.0 release (git eed59da, the MDK that the
+  # Windows apps already ship), pinned by its SHA-256, instead of the nightly of
+  # the day of the checkout. On 0.40.x, Player::set(State) on the UI thread
+  # waits while the new player opens its XAudio2 mastering voice: ~85 ms more
+  # per channel change than 0.39.0. The release names the archive
+  # mdk-sdk-windows-x64-vs2026.7z. The same variables still override it.
+  if(WIN32 AND "${MDK_SDK_PKG}" STREQUAL "mdk-sdk-windows-x64.7z"
+      AND "${FVP_DEPS_URL}" STREQUAL "" AND NOT "$ENV{FVP_DEPS_URL}" MATCHES "^http"
+      AND "${FVP_DEPS_SHA256}" STREQUAL "" AND "$ENV{FVP_DEPS_SHA256}" STREQUAL "")
+    set(FVP_PINNED_DEPS_URL "https://github.com/wang-bin/mdk-sdk/releases/download/v0.39.0")
+    set(MDK_SDK_PKG mdk-sdk-windows-x64-vs2026.7z)
+    set(FVP_DEPS_SHA256 "e492fd45f3a6828e44f75ce665708c9040abaa60602605437b71c95c714808e3")
+  endif()
   _fvp_resolve_deps_options(
     "${FVP_PINNED_DEPS_URL}"
     FVP_DEPS_URL_EFFECTIVE
