@@ -177,7 +177,22 @@ class Player {
   /// On Windows, MDK cannot stop a player whose audio output stopped playing
   /// its queued buffers (audio device removed, audio engine restarted): such a
   /// player is never released, and the returned future never completes.
-  Future<void> disposeAsync() async {
+  ///
+  /// Calling it again while it runs, or once it has succeeded, returns the
+  /// same future: the native player is torn down and deleted only once. After
+  /// a failure, calling it again retries.
+  Future<void> disposeAsync() => _disposing ??= _disposeOnce();
+
+  Future<void> _disposeOnce() async {
+    try {
+      await _dispose();
+    } catch (_) {
+      _disposing = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _dispose() async {
     if (_pp == nullptr) {
       textureId.dispose();
       return;
@@ -350,6 +365,10 @@ class Player {
 
   /// Set playback state to start, pause and stop the media.
   /// https://github.com/wang-bin/mdk-sdk/wiki/Player-APIs#void-setstateplaybackstate-value
+  ///
+  /// On Windows, stopping here runs on the calling thread and can freeze in
+  /// MDK's audio flush (wang-bin/fvp#402). To stop a player for good, call
+  /// [dispose] or [disposeAsync] instead, which stop it without that freeze.
   set state(PlaybackState value) {
     _state = value;
     _player.ref.setState.asFunction<void Function(Pointer<mdkPlayer>, int)>()(
@@ -862,6 +881,7 @@ class Player {
   List<int> _activeVT = [0];
   List<int> _activeST = [0];
   PlaybackState _state = PlaybackState.stopped;
+  Future<void>? _disposing;
   int _loop = 0;
   bool _preloadImmediately = true;
   double _playbackRate = 1.0;

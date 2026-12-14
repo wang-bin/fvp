@@ -568,6 +568,30 @@ FVP_EXPORT void MdkCallbacksReplyType(int64_t handle, int type, const void* data
     sp->cv[type].notify_one();
 }
 
+// A dead audio output blocks the audio thread's write for good, and with it the unload: past this delay the
+// teardown stops the player directly, which blocks too then, but on the teardown's own thread.
+static constexpr chrono::milliseconds kUnloadTimeout{5000};
+
+// Waits for the decoder threads to end after the media was unloaded: until the audio thread reports that it
+// is about to exit, or the reader has stopped and joined its threads. False if neither happened in time.
+static bool waitForUnload(const mdkPlayerAPI* api, const shared_ptr<Player>& p, bool audioRunning)
+{
+    const auto deadline = chrono::steady_clock::now() + kUnloadTimeout;
+    for (;;) {
+        if (audioRunning) {
+            unique_lock lock(p->audioThreadMutex); // the event callback takes it: never held while calling into MDK
+            if (p->audioThreadCv.wait_for(lock, chrono::milliseconds(5), [&] { return p->audioThreads <= 0; }))
+                return true;
+        } else {
+            this_thread::sleep_for(chrono::milliseconds(5));
+        }
+        if (api->state(api->object) == MDK_State_Stopped) // waitFor() ignores its timeout
+            return true;
+        if (chrono::steady_clock::now() >= deadline)
+            return false;
+    }
+}
+
 // Stops the player before it is deleted, without the freeze of https://github.com/wang-bin/fvp/issues/402.
 // setState(Stopped) flushes MDK's audio renderer while the audio decoder thread may still be writing to it:
 // if that thread takes a completed buffer and then notices the flush, the completion is lost and the flush
@@ -582,9 +606,8 @@ FVP_EXPORT void MdkCallbacksReplyType(int64_t handle, int type, const void* data
 // setState(Playing) resumes it, muted.
 // While the media is still opening, state() stays Stopped until the reader's first job and no decoder writes
 // yet: the plain stop that dispose always did is kept then.
-// When the media is unloaded, Dart gets no callback from the teardown, and since MdkTearDown() blocks the dart
-// thread, callbacks waiting for a dart reply (prepare(reply: true)) are released first, as
-// MdkCallbacksUnregisterPort() does.
+// When the media is unloaded, Dart gets no callback from the teardown, and callbacks waiting for a dart reply
+// (prepare(reply: true)) are released first, as MdkCallbacksUnregisterPort() does: the player is being deleted.
 static void tearDown(const mdkPlayerAPI* api, const shared_ptr<Player>& p)
 {
     if (api->state(api->object) != MDK_State_Stopped) {
@@ -598,31 +621,15 @@ static void tearDown(const mdkPlayerAPI* api, const shared_ptr<Player>& p)
         api->setMute(api->object, true);
         api->setState(api->object, MDK_State_Playing);
         api->setPreloadImmediately(api->object, false); // required by switchBitrateSingleConnection()
-        if (api->switchBitrateSingleConnection(api->object, "", SwitchBitrateCallback{})) {
-            if (audioRunning) {
-                unique_lock lock(p->audioThreadMutex);
-                while (!p->audioThreadCv.wait_for(lock, chrono::milliseconds(5), [&] { return p->audioThreads <= 0; })) {
-                    lock.unlock(); // the event callback takes this lock: never hold it while calling into MDK
-                    const bool stopped = api->state(api->object) == MDK_State_Stopped; // waitFor() ignores its timeout
-                    lock.lock();
-                    if (stopped)
-                        break;
-                }
-            } else {
-                api->waitFor(api->object, MDK_State_Stopped, -1);
-            }
-        }
+        if (!api->switchBitrateSingleConnection(api->object, "", SwitchBitrateCallback{}))
+            clog << "fvp teardown: the media could not be unloaded, stopping it directly" << endl;
+        else if (!waitForUnload(api, p, audioRunning))
+            clog << "fvp teardown: decoder threads still running " << kUnloadTimeout.count() << " ms after the unload, stopping anyway" << endl;
     }
     api->setState(api->object, MDK_State_Stopped);
 }
 
-FVP_EXPORT void MdkTearDown(int64_t handle)
-{
-    const auto it = players.find(handle);
-    tearDown(reinterpret_cast<const mdkPlayerAPI*>(handle), it == players.cend() ? nullptr : it->second);
-}
-
-// MdkTearDown() on a thread of its own, then posts 0 to send_port.
+// Tears the player down on a thread of its own, then posts 0 to send_port.
 // No stop of MDK returns once the audio output has stopped consuming with buffers queued: when the audio
 // device goes away or the audio engine (audiodg.exe) restarts, the XAudio2 voice can stop completing buffers
 // for good, and the stop waits for every buffer still queued. The teardown then never ends and the player is
