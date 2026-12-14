@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -122,6 +123,41 @@ static unordered_map<int64_t, shared_ptr<Player>> players;
 // global callbacks
 static atomic<int> gCallbackTypes = 0;
 
+// The global log callback that posts to dart (Logger('mdk')), also used for fvp's own warnings.
+static mutex logHandlerMutex;
+static function<void(mdk::LogLevel, const char*)> logHandler;
+
+#ifdef _WIN32
+extern "C" __declspec(dllimport) void __stdcall OutputDebugStringA(const char*);
+#endif
+
+// stderr is lost in a Windows GUI app: warnings go to dart's log when its port is registered, and to the debugger.
+static void logWarning(const string& msg)
+{
+    const auto line = "fvp: " + msg + "\n";
+    function<void(mdk::LogLevel, const char*)> handler;
+    {
+        const scoped_lock lock(logHandlerMutex);
+        handler = logHandler;
+    }
+    if (handler)
+        handler(mdk::LogLevel::Warning, line.c_str());
+    else
+        clog << line << flush;
+#ifdef _WIN32
+    OutputDebugStringA(line.c_str());
+#endif
+}
+
+static void setLogHandler(function<void(mdk::LogLevel, const char*)> handler)
+{
+    {
+        const scoped_lock lock(logHandlerMutex);
+        logHandler = handler;
+    }
+    mdk::setLogHandler(handler);
+}
+
 #ifdef _WIN32
 // The Windows plugin is destroyed before FlutterEngineShutdown. Close
 // admission and drain posts from MDK threads before the last engine stops.
@@ -183,7 +219,7 @@ FVP_EXPORT void MdkCallbacksRegisterPort(int64_t handle, void* post_c_object, in
     const auto postCObject = reinterpret_cast<bool(*)(Dart_Port, Dart_CObject*)>(post_c_object);
     const auto postGeneration = currentDartPostGeneration();
     if (!handle) { // global callbacks
-        mdk::setLogHandler([=](mdk::LogLevel level, const char* logMsg){
+        setLogHandler([=](mdk::LogLevel level, const char* logMsg){
             const auto type = int(CallbackType::Log);
             if (!(gCallbackTypes & (1 << type)))
                 return;
@@ -469,7 +505,7 @@ FVP_EXPORT void MdkCallbacksRegisterPort(int64_t handle, void* post_c_object, in
 FVP_EXPORT void MdkCallbacksUnregisterPort(int64_t handle)
 {
     if (!handle) {
-        mdk::setLogHandler(nullptr);
+        setLogHandler(nullptr);
         return;
     }
 
@@ -499,7 +535,7 @@ FVP_EXPORT void MdkCallbacksShutdown()
     }
     if (finalPlugin) {
         // MDK may continue logging after the Flutter engine is gone.
-        mdk::setLogHandler(nullptr);
+        setLogHandler(nullptr);
         gCallbackTypes = 0;
     }
 }
@@ -568,75 +604,103 @@ FVP_EXPORT void MdkCallbacksReplyType(int64_t handle, int type, const void* data
     sp->cv[type].notify_one();
 }
 
+// Waits for the decoder threads to end after the media was unloaded: until the audio thread that was seen
+// running reports that it is about to exit, or until the reader has stopped and joined its threads. A count
+// still at 0 proves nothing (an audio thread can start while the media opens), so without an audio thread seen
+// the wait is for Stopped.
+// The wait is bounded at 5 s, then the player is stopped anyway (logged). A healthy unload ends in tens of ms.
+// Past 5 s the audio output is degraded or dead: measured on 2026-12-14 with audiodg hanging and restarting,
+// ~3,800 such stops returned within the bound and none froze, while waiting on left players for ~40 s; and a
+// dead output frees a player neither way, even after the output comes back.
+static void waitForUnload(const mdkPlayerAPI* api, const shared_ptr<Player>& p, int64_t handle, bool sawAudio)
+{
+    using namespace chrono;
+    const auto deadline = steady_clock::now() + seconds(5);
+    for (;;) {
+        const auto step = milliseconds(5);
+        if (p) {
+            unique_lock lock(p->audioThreadMutex); // the event callback takes it: never held while calling into MDK
+            // wakes at once when an audio thread starts, or exits once one was seen
+            p->audioThreadCv.wait_for(lock, step, [&] { return sawAudio ? p->audioThreads <= 0 : p->audioThreads > 0; });
+            if (sawAudio && p->audioThreads <= 0)
+                return;
+            sawAudio = p->audioThreads > 0;
+        } else {
+            this_thread::sleep_for(step);
+        }
+        if (api->state(api->object) == MDK_State_Stopped) // waitFor() ignores its timeout
+            return;
+        if (steady_clock::now() >= deadline) {
+            logWarning("player " + to_string(handle) + " teardown: decoder threads still running 5 s after the unload"
+                       " (audio output degraded or lost?), stopping anyway");
+            return;
+        }
+    }
+}
+
 // Stops the player before it is deleted, without the freeze of https://github.com/wang-bin/fvp/issues/402.
 // setState(Stopped) flushes MDK's audio renderer while the audio decoder thread may still be writing to it:
 // if that thread takes a completed buffer and then notices the flush, the completion is lost and the flush
 // waits for it forever. Unloading the media first ends the decoder threads without a flush, so the flush
 // that follows has no writer left to race with.
-// The wait ends when the audio thread reports that it is about to exit (the video thread can take a few
-// hundred ms to drain its frames), or once the reader has stopped and joined all its decoder threads: when no
-// audio thread runs yet (one could start while the media opens), or when the exit event cannot come because
-// the callbacks were removed. mdkPlayerAPI_reset() removes them, and a non-owning mdk::Player's destructor
-// calls it (fvp's TexturePlayer when its texture is released): dart tears down before releasing the texture.
+// The end of the audio thread is known from its "thread.audio" events, which need the player's callbacks:
+// mdkPlayerAPI_reset() removes them, and a non-owning mdk::Player's destructor calls it (fvp's TexturePlayer
+// when its texture is released), so dart releases the texture only after the teardown.
 // A write finishes only once the audio output plays a buffer, and pause or buffering stop the output:
-// setState(Playing) resumes it, muted.
+// setState(Playing) resumes it, muted. A next media or a loop would start decoders again: both are cleared.
 // While the media is still opening, state() stays Stopped until the reader's first job and no decoder writes
 // yet: the plain stop that dispose always did is kept then.
-// When the media is unloaded, Dart gets no callback from the teardown, and since MdkTearDown() blocks the dart
-// thread, callbacks waiting for a dart reply (prepare(reply: true)) are released first, as
-// MdkCallbacksUnregisterPort() does.
-static void tearDown(const mdkPlayerAPI* api, const shared_ptr<Player>& p)
+// The final waitFor(Stopped) lets the stop finish here rather than in mdkPlayerAPI_delete() on the dart thread
+// (measured: delete p99 117 -> 67 ms, max 444 -> 96 ms).
+static void tearDown(const mdkPlayerAPI* api, const shared_ptr<Player>& p, int64_t handle)
 {
-    if (api->state(api->object) != MDK_State_Stopped) {
-        bool audioRunning = false;
-        if (p) {
-            p->callbackTypes.store(0, memory_order::release);
-            p->stopReplies();
-            const scoped_lock lock(p->audioThreadMutex);
-            audioRunning = p->audioThreads > 0;
-        }
+    api->setNextMedia(api->object, nullptr, -1, MDK_SeekFlag_Default);
+    api->setLoop(api->object, 0);
+    bool audioCounted = false;
+    if (p) {
+        const scoped_lock lock(p->audioThreadMutex);
+        audioCounted = p->audioThreads > 0;
+    }
+    if (api->state(api->object) != MDK_State_Stopped || audioCounted) {
         api->setMute(api->object, true);
         api->setState(api->object, MDK_State_Playing);
         api->setPreloadImmediately(api->object, false); // required by switchBitrateSingleConnection()
-        if (api->switchBitrateSingleConnection(api->object, "", SwitchBitrateCallback{})) {
-            if (audioRunning) {
-                unique_lock lock(p->audioThreadMutex);
-                while (!p->audioThreadCv.wait_for(lock, chrono::milliseconds(5), [&] { return p->audioThreads <= 0; })) {
-                    lock.unlock(); // the event callback takes this lock: never hold it while calling into MDK
-                    const bool stopped = api->state(api->object) == MDK_State_Stopped; // waitFor() ignores its timeout
-                    lock.lock();
-                    if (stopped)
-                        break;
-                }
-            } else {
-                api->waitFor(api->object, MDK_State_Stopped, -1);
-            }
-        }
+        if (api->switchBitrateSingleConnection(api->object, "", SwitchBitrateCallback{}))
+            waitForUnload(api, p, handle, audioCounted);
+        else
+            logWarning("player " + to_string(handle) + " teardown: the media could not be unloaded, stopping it directly");
     }
     api->setState(api->object, MDK_State_Stopped);
+    api->waitFor(api->object, MDK_State_Stopped, -1);
 }
 
-FVP_EXPORT void MdkTearDown(int64_t handle)
-{
-    const auto it = players.find(handle);
-    tearDown(reinterpret_cast<const mdkPlayerAPI*>(handle), it == players.cend() ? nullptr : it->second);
-}
-
-// MdkTearDown() on a thread of its own, then posts 0 to send_port.
+// Tears the player down on a thread of its own, then posts 0 to send_port.
 // No stop of MDK returns once the audio output has stopped consuming with buffers queued: when the audio
 // device goes away or the audio engine (audiodg.exe) restarts, the XAudio2 voice can stop completing buffers
 // for good, and the stop waits for every buffer still queued. The teardown then never ends and the player is
 // never deleted, but the dart thread does not wait for it.
+// On the dart thread, before the teardown starts: the player leaves `players` (used on the dart thread only), so
+// a dispose retried after a failure finds no callbacks and only stops; dart gets no more callbacks, and those
+// waiting for a dart reply (prepare(reply: true)) are released. Its "thread.audio" events keep being counted
+// until the teardown closes the callbacks, after the stop.
 FVP_EXPORT void MdkTearDownAsync(int64_t handle, void* post_c_object, int64_t send_port)
 {
     const auto api = reinterpret_cast<const mdkPlayerAPI*>(handle);
-    const auto it = players.find(handle); // players is used on the dart thread only
-    auto p = it == players.cend() ? nullptr : it->second;
+    shared_ptr<Player> p;
+    if (const auto it = players.find(handle); it != players.cend()) {
+        p = it->second;
+        players.erase(it);
+        p->callbackTypes.store(0, memory_order::release);
+        p->stopReplies();
+    }
     const auto postCObject = reinterpret_cast<bool(*)(Dart_Port, Dart_CObject*)>(post_c_object);
     const auto postGeneration = currentDartPostGeneration();
     thread([=]() mutable {
-        tearDown(api, p);
-        p.reset(); // before dart deletes the player: a non-owning mdk::Player's destructor calls into it
+        tearDown(api, p, handle);
+        if (p) {
+            p->stopCallbacks(); // waits for the callbacks in flight: none may outlive the player dart deletes
+            p.reset(); // before dart deletes the player: a non-owning mdk::Player's destructor calls into it
+        }
         Dart_CObject done{
             .type = Dart_CObject_kInt64,
             .value = {
@@ -644,7 +708,7 @@ FVP_EXPORT void MdkTearDownAsync(int64_t handle, void* post_c_object, int64_t se
             }
         };
         if (!postToDart(postCObject, send_port, &done, postGeneration))
-            clog << "MdkTearDownAsync postCObject error" << endl;
+            logWarning("player " + to_string(handle) + " teardown: could not post its end to dart");
     }).detach();
 }
 

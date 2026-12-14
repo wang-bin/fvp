@@ -9,6 +9,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:ffi/ffi.dart';
+import 'package:logging/logging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -18,6 +19,8 @@ import 'global.dart';
 import 'media_info.dart';
 import 'lib.dart';
 import 'extensions.dart';
+
+final _log = Logger('fvp');
 
 class Player {
   int get nativeHandle => _player.address;
@@ -174,12 +177,41 @@ class Player {
 
   /// Release resources and wait for native teardown to finish.
   ///
-  /// On Windows, MDK cannot stop a player whose audio output stopped playing
+  /// On Windows, the player is stopped on a native thread (wang-bin/fvp#402),
+  /// and the future completes once it is released, or after
+  /// [windowsTearDownBound] at the latest: the release then goes on when the
+  /// stop ends. MDK cannot stop a player whose audio output stopped playing
   /// its queued buffers (audio device removed, audio engine restarted): such a
-  /// player is never released, and the returned future never completes.
-  Future<void> disposeAsync() async {
+  /// player, its texture and its native resources are never released, and
+  /// only the bound completes the future.
+  ///
+  /// Calling it again while it runs, or once it has succeeded, returns the
+  /// same future: the native player is torn down and deleted only once. After
+  /// a failure, calling it again retries.
+  Future<void> disposeAsync() => _disposing ??= _disposeOnce();
+
+  /// How long [disposeAsync] waits on Windows for the native stop and the
+  /// release. A healthy stop takes tens of ms, rarely more than 2 s.
+  static const windowsTearDownBound = Duration(seconds: 2);
+
+  Future<void> _disposeOnce() async {
+    try {
+      await _dispose();
+    } catch (_) {
+      _disposing = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _dispose() async {
     if (_pp == nullptr) {
       textureId.dispose();
+      return;
+    }
+    if (!Platform.isWindows) {
+      await updateTexture(width: -1);
+      state = PlaybackState.stopped;
+      _deletePlayer();
       return;
     }
     // A plain stop can freeze in MDK's audio flush on Windows when the audio
@@ -187,18 +219,27 @@ class Player {
     // that thread exit before stopping. It runs before the texture is
     // released, which removes the native callbacks it relies on, and on a
     // native thread, since it cannot end once the audio output is dead.
-    final tearDown = Platform.isWindows;
-    if (tearDown) {
-      _state = PlaybackState.stopped;
-      final done = ReceivePort();
-      Libfvp.tearDownAsync(nativeHandle, NativeApi.postCObject.cast(),
-          done.sendPort.nativePort);
-      await done.first;
+    _state = PlaybackState.stopped;
+    final done = ReceivePort();
+    Libfvp.tearDownAsync(
+        nativeHandle, NativeApi.postCObject.cast(), done.sendPort.nativePort);
+    final release = done.first.whenComplete(done.close).then((_) async {
+      await updateTexture(width: -1);
+      _deletePlayer();
+    });
+    try {
+      await release.timeout(windowsTearDownBound);
+    } on TimeoutException {
+      _log.warning('player $nativeHandle is still stopping after '
+          '${windowsTearDownBound.inMilliseconds} ms: it is released when the '
+          'stop ends, or never if the audio output was lost');
+      unawaited(release.then((_) {}, onError: (Object e, StackTrace s) {
+        _log.warning('player $nativeHandle late release failed', e, s);
+      }));
     }
-    await updateTexture(width: -1);
-    if (!tearDown) {
-      state = PlaybackState.stopped;
-    }
+  }
+
+  void _deletePlayer() {
     Libfvp.unregisterPort(nativeHandle);
     _eventCb.close();
     Libfvp.unregisterType(nativeHandle, 0);
@@ -350,6 +391,10 @@ class Player {
 
   /// Set playback state to start, pause and stop the media.
   /// https://github.com/wang-bin/mdk-sdk/wiki/Player-APIs#void-setstateplaybackstate-value
+  ///
+  /// On Windows, stopping here runs on the calling thread and can freeze in
+  /// MDK's audio flush (wang-bin/fvp#402). To stop a player for good, call
+  /// [dispose] or [disposeAsync] instead, which stop it without that freeze.
   set state(PlaybackState value) {
     _state = value;
     _player.ref.setState.asFunction<void Function(Pointer<mdkPlayer>, int)>()(
@@ -862,6 +907,7 @@ class Player {
   List<int> _activeVT = [0];
   List<int> _activeST = [0];
   PlaybackState _state = PlaybackState.stopped;
+  Future<void>? _disposing;
   int _loop = 0;
   bool _preloadImmediately = true;
   double _playbackRate = 1.0;
