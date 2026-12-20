@@ -50,6 +50,9 @@ public class FvpVideoView implements PlatformView, SurfaceHolder.Callback {
         videoHeight = ((Number) params.get("height")).intValue();
         tunnel = Boolean.TRUE.equals(params.get("tunnel"));
         surfaceId = -1000L - viewId;
+        // Platform view ids are reused: a new view clears a dead mark an old
+        // view with this id left behind.
+        FvpPlugin.nativeViewCreated(surfaceId);
         surfaceView = new SurfaceView(context);
         if (videoWidth > 0 && videoHeight > 0) {
             // Buffers at video resolution; the compositor scales the layer to
