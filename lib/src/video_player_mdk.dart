@@ -128,6 +128,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
   static int? _maxHeight;
   static bool? _fitMaxSize;
   static bool? _tunnel;
+  static bool? _vulkan;
   static String? _subtitleFontFile;
   static int _lowLatency = 0;
   static int _seekFlags = mdk.SeekFlag.fromStart | mdk.SeekFlag.inCache;
@@ -145,6 +146,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
  */
   static void registerVideoPlayerPlatformsWith({dynamic options}) {
     _log.fine('registerVideoPlayerPlatformsWith: $options');
+    _vulkan = null;
     if (options is Map<String, dynamic>) {
       final platforms = options['platforms'];
       if (platforms is List<String>) {
@@ -168,6 +170,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
       _maxHeight = options["maxHeight"];
       _fitMaxSize = options["fitMaxSize"];
       _tunnel = options["tunnel"];
+      _vulkan = options["vulkan"];
       _playerOpts = options['player'];
       _globalOpts = options['global'];
       // TODO: _env => putenv
@@ -464,6 +467,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
         'width': w,
         'height': h,
         'tunnel': _tunnel ?? false,
+        'vulkan': _vulkan ?? false,
       };
       _log.fine('$hashCode player${player.nativeHandle} platform view, '
           'video ${size.width.toInt()}x${size.height.toInt()}');
@@ -480,6 +484,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
           width: _maxWidth,
           height: _maxHeight,
           tunnel: _tunnel,
+          vulkan: _vulkan,
           fit: _fitMaxSize);
     } catch (error, stackTrace) {
       if (cancellation?.isCancelled ?? false) {

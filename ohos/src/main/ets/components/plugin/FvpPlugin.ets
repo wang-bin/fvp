@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 WangBin <wbsecg1 at gmail.com>
+ * AI participated
  */
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
@@ -36,7 +37,7 @@ export default class FvpPlugin implements FlutterPlugin, MethodCallHandler {
 
   onDetachedFromEngine(binding: FlutterPluginBinding): void {
     this.textures.forEach((_entry, texId) => {
-      fvpNative.nativeSetSurface(0, texId, 0, 0, 0);
+      fvpNative.nativeSetSurface(0, texId, 0, 0, 0, false);
     });
     this.textures.clear();
     this.channel?.setMethodCallHandler(null);
@@ -46,10 +47,11 @@ export default class FvpPlugin implements FlutterPlugin, MethodCallHandler {
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
     if (call.method === 'CreateRT') {
-      const args = call.args as Map<string, number>;
+      const args = call.args as Map<string, number | boolean>;
       const handle: number = args.get('player') as number;
       const width: number = args.get('width') as number;
       const height: number = args.get('height') as number;
+      const vulkan: boolean = args.get('vulkan') === true;
 
       const textureRegistry = this.binding?.getTextureRegistry();
       if (!textureRegistry) {
@@ -62,7 +64,7 @@ export default class FvpPlugin implements FlutterPlugin, MethodCallHandler {
       const surfaceId = entry.getSurfaceId();
       textureRegistry.setTextureBufferSize(texId, width, height);
 
-      fvpNative.nativeSetSurface(handle, texId, surfaceId, width, height);
+      fvpNative.nativeSetSurface(handle, texId, surfaceId, width, height, vulkan);
 
       this.textures.set(texId, entry);
       result.success(texId);
@@ -70,7 +72,7 @@ export default class FvpPlugin implements FlutterPlugin, MethodCallHandler {
       const args = call.args as Map<string, number>;
       const texId: number = args.get('texture') as number;
 
-      fvpNative.nativeSetSurface(0, texId, 0, 0, 0);
+      fvpNative.nativeSetSurface(0, texId, 0, 0, 0, false);
       this.binding?.getTextureRegistry()?.unregisterTexture(texId);
       this.textures.delete(texId);
       result.success(null);

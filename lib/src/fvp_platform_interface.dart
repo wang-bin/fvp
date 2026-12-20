@@ -1,5 +1,6 @@
 /*
- * Copyright (c) 2023 WangBin <wbsecg1 at gmail.com>
+ * Copyright (c) 2023-2026 WangBin <wbsecg1 at gmail.com>
+ * AI participated
  */
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
@@ -33,7 +34,7 @@ abstract class FvpPlatform extends PlatformInterface {
   }
 
   Future<int> createTexture(
-      int playerHandle, int width, int height, bool tunnel) {
+      int playerHandle, int width, int height, bool tunnel, {bool vulkan = false}) {
     throw UnimplementedError('createTexture() has not been implemented.');
   }
 
