@@ -178,6 +178,7 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
     \param texId a TextureRegistry id, or a negative synthetic id for platform views (FvpVideoView)
    */
   static native void nativeSetSurface(long playerHandle, long texId, Surface surface, int w, int h, boolean tunnel, boolean vulkan);
+  static native void nativeViewCreated(long texId);
 
   static native void nativeSetVulkan(long texId, long playerHandle, boolean vulkan);
 

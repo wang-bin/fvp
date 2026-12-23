@@ -12,7 +12,9 @@
 #include <mdk/MediaInfo.h>
 #include <cassert>
 #include <unordered_map>
+#include <unordered_set>
 #include <iostream>
+#include <mutex>
 #include <sys/system_properties.h>
 
 using namespace std;
@@ -22,8 +24,11 @@ class TexturePlayer final : public mdk::Player
 public:
     TexturePlayer(jlong handle)
         : mdk::Player(reinterpret_cast<mdkPlayerAPI*>(handle))
+        , handle(handle)
     {
     }
+
+    const jlong handle; // the Dart-owned mdkPlayerAPI*; not owned here
 
     int width = 0;
     int height = 0;
@@ -36,6 +41,33 @@ private:
 };
 
 static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
+// Which player each platform view was given, kept after its surface is
+// released. Once that player is deleted the view is dead: a SurfaceView can
+// still get surfaceCreated later (app back from background) and must not
+// bind the freed player.
+static unordered_map<int64_t, jlong> viewPlayers;
+// View ids are reused: a view is dead only for the player it was given.
+static unordered_map<int64_t, jlong> deadViews;
+// nativeSetSurface runs on the Android main thread, player deletion on Dart's.
+static mutex playersMutex;
+
+// Detaches a surface binding from its player. In direct-surface mode the codec
+// is released BEFORE the surface dies, or it wedges (dequeue -10000) and the
+// stream is marked decode-error, so the next surface never shows a frame.
+// Empty list, not a surface-less re-open: that costs ~600ms of codec restart
+// and pipeline re-prime, here on the UI thread.
+static void releaseSurface(JNIEnv *env, TexturePlayer& player)
+{
+    auto s = player.surface;
+    if (player.directSurface) {
+        player.setDecoders(mdk::MediaType::Video, {});
+    }
+    player.updateNativeSurface(nullptr);
+    player.surface = nullptr;
+    if (s && env) {
+        env->DeleteGlobalRef(s);
+    }
+}
 
 static shared_ptr<TexturePlayer> FindPlayer(jlong tex_id, jlong handle)
 {
@@ -98,32 +130,34 @@ void JNI_OnUnload(JavaVM *vm, void *reserved) {
 
 extern "C"
 JNIEXPORT void JNICALL
+Java_com_mediadevkit_fvp_FvpPlugin_nativeViewCreated(JNIEnv *env, jclass clazz, jlong tex_id) {
+    lock_guard<mutex> lock(playersMutex);
+    deadViews.erase(tex_id);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, jlong player_handle,
                                                     jlong tex_id, jobject surface, jint w, jint h, jboolean tunnel, jboolean vulkan) {
+    lock_guard<mutex> lock(playersMutex);
     if (!player_handle || !surface) {
         if (auto it = players.find(tex_id); it != players.end()) {
-            auto& player = it->second;
-            auto s = player->surface;
-            if (player->directSurface) {
-                // Release the codec BEFORE the surface dies, or it wedges
-                // (dequeue -10000) and the stream is marked decode-error, so
-                // the next surface never shows a frame. Empty list, not a
-                // surface-less re-open: that costs ~600ms of codec restart
-                // and pipeline re-prime, here on the UI thread inside
-                // surfaceDestroyed.
-                player->setDecoders(mdk::MediaType::Video, {});
-            }
-            player->updateNativeSurface(nullptr);
+            releaseSurface(env, *it->second);
             players.erase(it);
-            if (s) {
-                env->DeleteGlobalRef(s);
-            }
         } else {
             clog << "player not found(already removed?) for textureId " + std::to_string(tex_id) + " surface " + std::to_string((intptr_t)surface) << endl;
         }
         return;
     }
+    if (auto dead = deadViews.find(tex_id); dead != deadViews.end()) {
+        if (dead->second == player_handle) {
+            clog << "player of view " + std::to_string(tex_id) + " was deleted, surface ignored" << endl;
+            return;
+        }
+        deadViews.erase(dead);
+    }
     assert(surface && "null surface");
+    viewPlayers[tex_id] = player_handle;
     auto player = make_shared<TexturePlayer>(player_handle);
     player->handle = player_handle;
     player->vulkan = vulkan;
@@ -170,6 +204,7 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurfaceSize(JNIEnv *env, jobject thiz, jlong tex_id,
                                                         jint w, jint h) {
+    lock_guard<mutex> lock(playersMutex);
     auto it = players.find(tex_id);
     if (it == players.end()) {
         return;
@@ -211,10 +246,47 @@ MdkIsEmulator()
     return false;
 }
 
+// Called by the Dart player right before it deletes the mdkPlayerAPI. A
+// platform view's binding otherwise outlives the player: a SurfaceView torn
+// down after the deletion reached the freed player from surfaceDestroyed
+// (SIGSEGV). Releasing here also frees the codec while its surface is alive.
+extern "C"
+JNIEXPORT void JNICALL
+MdkReleasePlayerSurfaces(int64_t player_handle)
+{
+    lock_guard<mutex> lock(playersMutex);
+    auto vm = static_cast<JavaVM *>(mdk::javaVM(nullptr));
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    if (vm && vm->GetEnv((void **) &env, JNI_VERSION_1_4) == JNI_EDETACHED) {
+        attached = vm->AttachCurrentThread(&env, nullptr) == JNI_OK;
+    }
+    for (auto it = viewPlayers.begin(); it != viewPlayers.end();) {
+        if (it->second != player_handle) {
+            ++it;
+            continue;
+        }
+        deadViews[it->first] = player_handle;
+        it = viewPlayers.erase(it);
+    }
+    for (auto it = players.begin(); it != players.end();) {
+        if (it->second->handle != player_handle) {
+            ++it;
+            continue;
+        }
+        releaseSurface(env, *it->second);
+        it = players.erase(it);
+    }
+    if (attached) {
+        vm->DetachCurrentThread();
+    }
+}
+
 extern "C"
 JNIEXPORT void* JNICALL
 MdkGetPlayerVid(int64_t tex_id)
 {
+    lock_guard<mutex> lock(playersMutex);
     if (tex_id < 0)
         return nullptr;
     if (const auto it = players.find(tex_id); it != players.end()) {
