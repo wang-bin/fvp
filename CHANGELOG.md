@@ -1,3 +1,9 @@
+# 0.41.0
+
+* android/ohos: Vulkan video rendering
+* add `VideoPlayerController.setVulkan()` to switch Vulkan and OpenGL at runtime
+* cmake: allow overriding the MDK SDK archive name with `FVP_DEPS_ARCHIVE`
+
 # 0.40.0
 
 * add opt-in `FvpCreateCancellation` to cancel stalled player creation

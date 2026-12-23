@@ -46,8 +46,8 @@ let package = Package(
         ),
         .binaryTarget(
             name: "mdk",
-            url: "https://github.com/wang-bin/mdk-sdk/releases/download/v0.40.1/mdk-sdk-apple.zip",
-            checksum: "984c63f95064b630fa019e9afd36a1421f314ebc92f0d5ad79e15c9633c36a1a"
+            url: "https://github.com/wang-bin/mdk-sdk/releases/download/v0.41.0/mdk-sdk-apple.zip",
+            checksum: "ba4cb4718b660785c3c9bceb763baee9827e6431fabdfffc8f04be31f4131613"
         ),
     ],
     cxxLanguageStandard: .cxx20
