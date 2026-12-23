@@ -39,6 +39,8 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
   private TextureRegistry texRegistry;
   private Map<Long, TextureEntry> textures; // SurfaceProducer or SurfaceTextureEntry
   private Map<Long, Surface> surfaces;
+  private Map<Long, Boolean> vulkanFlags;
+  static final Map<Long, FvpVideoView> videoViews = new HashMap<>();
   private boolean impeller;
   @Override
   public void onAttachedToEngine(@NonNull FlutterPluginBinding flutterPluginBinding) {
@@ -59,6 +61,7 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
     texRegistry = flutterPluginBinding.getTextureRegistry();
     textures = new HashMap<>();
     surfaces = new HashMap<>();
+    vulkanFlags = new HashMap<>();
     // SurfaceView output for VideoViewType.platformView (full display
     // resolution on TVs with an upscaled UI layer; tunneled playback).
     flutterPluginBinding.getPlatformViewRegistry().registerViewFactory("fvp/video-view", new FvpVideoViewFactory());
@@ -88,6 +91,7 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
         te = ste;
       }
       final long texId = te.id();
+      vulkanFlags.put(texId, vulkan);
       nativeSetSurface(handle, texId, surface, width, height, tunnel, vulkan);
       textures.put(texId, te);
       surfaces.put(texId, surface);
@@ -103,14 +107,16 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
                     final Surface newSurface = sp.getSurface();
                     surfaces.put(texId, newSurface);
                     // will do nothing if same surface
-                    nativeSetSurface(handle, texId, newSurface, width, height, tunnel, vulkan);
+                    final boolean vulkanNow = Boolean.TRUE.equals(vulkanFlags.get(texId));
+                    nativeSetSurface(handle, texId, newSurface, width, height, tunnel, vulkanNow);
                   }
 
                   @Override
                   public void onSurfaceCleanup() {
-                    Log.d("FvpPlugin", "SurfaceProducer.onSurfaceCleanup for textureId " + texId);
+                    Log.d("FvpPlugin", "SurfaceProducer.onSurfaceDestroyed for textureId " + texId);
                     textures.remove(texId);
-                    nativeSetSurface(handle, texId, null, 0, 0, tunnel, vulkan);
+                    final boolean vulkanNow = Boolean.TRUE.equals(vulkanFlags.get(texId));
+                    nativeSetSurface(handle, texId, null, 0, 0, tunnel, vulkanNow);
                   }
                 }
         );
@@ -132,7 +138,21 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
       if (surfaces.remove(texId64) == null) {
         Log.w("FvpPlugin", "onMethodCall: ReleaseRT surface not found for " + texId);
       }
+      vulkanFlags.remove(texId64);
       Log.i("FvpPlugin", "onMethodCall: ReleaseRT texId: " + texId + ", surfaces: " + surfaces.size() + " textures: " + textures.size());
+      result.success(null);
+    } else if (call.method.equals("SetVulkan")) {
+      final Number tex = call.argument("texture");
+      final Number h = call.argument("player");
+      final long texId = tex.longValue();
+      final long handle = h.longValue();
+      final boolean vulkan = Boolean.TRUE.equals(call.argument("vulkan"));
+      vulkanFlags.put(texId, vulkan);
+      nativeSetVulkan(texId, handle, vulkan);
+      final FvpVideoView view = videoViews.get(handle);
+      if (view != null) {
+        view.setVulkan(vulkan);
+      }
       result.success(null);
     } else if (call.method.equals("MixWithOthers")) {
       // TODO: Implement actual business.
@@ -149,6 +169,8 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
     for (long texId : textures.keySet()) { nativeSetSurface(0, texId, null, -1, -1, false, false);}
     surfaces = null;
     textures = null;
+    vulkanFlags = null;
+    videoViews.clear();
   }
 
   /*!
@@ -156,6 +178,8 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
     \param texId a TextureRegistry id, or a negative synthetic id for platform views (FvpVideoView)
    */
   static native void nativeSetSurface(long playerHandle, long texId, Surface surface, int w, int h, boolean tunnel, boolean vulkan);
+
+  static native void nativeSetVulkan(long texId, long playerHandle, boolean vulkan);
 
   /*!
     Surface size change (SurfaceHolder.Callback.surfaceChanged). Only the GL

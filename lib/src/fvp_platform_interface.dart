@@ -34,7 +34,8 @@ abstract class FvpPlatform extends PlatformInterface {
   }
 
   Future<int> createTexture(
-      int playerHandle, int width, int height, bool tunnel, {bool vulkan = false}) {
+      int playerHandle, int width, int height, bool tunnel,
+      {bool vulkan = false}) {
     throw UnimplementedError('createTexture() has not been implemented.');
   }
 
@@ -44,5 +45,9 @@ abstract class FvpPlatform extends PlatformInterface {
 
   Future<void> setMixWithOthers(bool mixWithOthers) async {
     throw UnimplementedError('setMixWithOthers() has not been implemented.');
+  }
+
+  Future<void> setVulkan(int playerHandle, int textureId, bool vulkan) {
+    throw UnimplementedError('setVulkan() has not been implemented.');
   }
 }

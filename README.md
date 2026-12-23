@@ -53,7 +53,13 @@ On Android and HarmonyOS, enable Vulkan video rendering with:
 fvp.registerWith(options: {'vulkan': true});
 ```
 
-Vulkan is disabled by default.
+Vulkan is disabled by default. After the player is initialized, switch Vulkan and OpenGL at runtime:
+
+```dart
+await _controller.setVulkan(true);
+```
+
+`setVulkan` is a no-op on other platforms. The initial value is the `vulkan` option in `registerWith()`. On Android, tunnel mode is unchanged because the decoder renders to the surface directly.
 
 On Android, `VideoViewType.platformView` displays video through a `SurfaceView`. It also supports Vulkan when `vulkan` is enabled:
 
@@ -100,7 +106,7 @@ Now we also expose this backend player api so you can create your own players ea
 
 ### VideoPlayerController Extensions
 
-With this extension, we can leverage mature `video_player` code without rewriting a new one via backend player api, but gain more features, for example `snapshot()`, `record()`, `fastSeekTo()`, `setExternalSubtitle()`.
+With this extension, we can leverage mature `video_player` code without rewriting a new one via backend player api, but gain more features, for example `snapshot()`, `record()`, `fastSeekTo()`, `setExternalSubtitle()`, `setVulkan()`.
 
 
 ```dart

@@ -24,9 +24,47 @@ public:
     int width = 0;
     int height = 0;
     OHNativeWindow* window = nullptr;
+    bool vulkan = false;
+    int64_t handle = 0;
 };
 
 static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
+
+static shared_ptr<TexturePlayer> FindPlayer(int64_t texId, int64_t handle)
+{
+    if (auto it = players.find(texId); it != players.end()) {
+        return it->second;
+    }
+    if (handle) {
+        for ([[maybe_unused]] auto& [id, player] : players) {
+            if (player->handle == handle) {
+                return player;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Same sequence as mdk-android MDKPlayerJNI ApplySurface: drop the current
+// surface, select Vulkan or GL, then attach again.
+static void ApplySurface(TexturePlayer& player, bool destroySurface = false)
+{
+    if (!player.window) {
+        return;
+    }
+    if (destroySurface) {
+        player.updateNativeSurface(nullptr, 0, 0);
+    }
+    if (player.vulkan) {
+        player.setProperty("video.decoder", "surface=1"); // Import decoder OH_NativeBuffers into Vulkan.
+        mdk::VulkanRenderAPI api{};
+        player.setRenderAPI(&api, player.window);
+    } else {
+        mdk::GLRenderAPI api{};
+        player.setRenderAPI(&api, player.window);
+    }
+    player.updateNativeSurface(player.window, player.width, player.height);
+}
 
 // nativeSetSurface(playerHandle: number, texId: number, surfaceId: number, w: number, h: number, vulkan: boolean): void
 static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
@@ -68,6 +106,8 @@ static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
     }
 
     auto player = make_shared<TexturePlayer>(playerHandle);
+    player->handle = playerHandle;
+    player->vulkan = vulkan;
     player->width = w;
     player->height = h;
 
@@ -79,13 +119,40 @@ static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
     }
 
     player->window = window;
-    if (vulkan) {
-        mdk::VulkanRenderAPI api{};
-        player->setRenderAPI(&api, window);
-    }
-    player->updateNativeSurface(window, w, h);
+    ApplySurface(*player);
     players[texId] = player;
 
+    return nullptr;
+}
+
+// nativeSetVulkan(texId: number, playerHandle: number, vulkan: boolean): void
+static napi_value NativeSetVulkan(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value args[3];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+    int64_t texId = 0;
+    napi_get_value_int64(env, args[0], &texId);
+
+    int64_t playerHandle = 0;
+    napi_get_value_int64(env, args[1], &playerHandle);
+
+    bool vulkan = false;
+    if (argc > 2)
+        napi_get_value_bool(env, args[2], &vulkan);
+
+    if (auto player = FindPlayer(texId, playerHandle)) {
+        if (player->vulkan == vulkan) {
+            return nullptr;
+        }
+        player->vulkan = vulkan;
+        if (player->window) {
+            ApplySurface(*player, true);
+        }
+    } else {
+        clog << "FvpPlugin: player not found for SetVulkan texId " << texId << endl;
+    }
     return nullptr;
 }
 
@@ -108,6 +175,7 @@ static napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
         { "nativeSetSurface", nullptr, NativeSetSurface, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "nativeSetVulkan", nullptr, NativeSetVulkan, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "nativeSetResourceManager", nullptr, NativeSetResourceManager, nullptr, nullptr, nullptr, napi_default, nullptr },
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

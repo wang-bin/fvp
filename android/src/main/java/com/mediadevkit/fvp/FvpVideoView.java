@@ -40,7 +40,7 @@ public class FvpVideoView implements PlatformView, SurfaceHolder.Callback {
     private final int videoWidth;
     private final int videoHeight;
     private final boolean tunnel;
-    private final boolean vulkan;
+    private boolean vulkan;
     private boolean released = false;
     // Last size sent natively; setFixedSize makes most callbacks a no-op.
     private int surfaceWidth;
@@ -60,6 +60,11 @@ public class FvpVideoView implements PlatformView, SurfaceHolder.Callback {
             surfaceView.getHolder().setFixedSize(videoWidth, videoHeight);
         }
         surfaceView.getHolder().addCallback(this);
+        FvpPlugin.videoViews.put(playerHandle, this);
+    }
+
+    void setVulkan(boolean vulkan) {
+        this.vulkan = vulkan;
     }
 
     @Override
@@ -97,6 +102,7 @@ public class FvpVideoView implements PlatformView, SurfaceHolder.Callback {
     public void dispose() {
         surfaceView.getHolder().removeCallback(this);
         release();
+        FvpPlugin.videoViews.remove(playerHandle);
     }
 
     private void release() {

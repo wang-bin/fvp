@@ -76,6 +76,13 @@ export default class FvpPlugin implements FlutterPlugin, MethodCallHandler {
       this.binding?.getTextureRegistry()?.unregisterTexture(texId);
       this.textures.delete(texId);
       result.success(null);
+    } else if (call.method === 'SetVulkan') {
+      const args = call.args as Map<string, number | boolean>;
+      const texId: number = args.get('texture') as number;
+      const handle: number = args.get('player') as number;
+      const vulkan: boolean = args.get('vulkan') === true;
+      fvpNative.nativeSetVulkan(texId, handle, vulkan);
+      result.success(null);
     } else if (call.method === 'MixWithOthers') {
       result.success(null);
     } else {

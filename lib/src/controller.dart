@@ -217,4 +217,11 @@ extension FVPControllerExtensions on VideoPlayerController {
       void Function(double start, double end, List<String> text)? callback) {
     _platform.onSubtitleText(_getId(this), callback);
   }
+
+  /// Android and OHOS only. Switch video rendering between Vulkan and OpenGL at runtime.
+  /// No-op on other platforms. The initial value is the `vulkan` option in [registerWith].
+  /// On Android, tunnel mode is unchanged because the decoder renders to the surface directly.
+  Future<void> setVulkan(bool value) {
+    return _platform.setVulkan(_getId(this), value);
+  }
 }

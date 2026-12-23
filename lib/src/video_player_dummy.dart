@@ -72,4 +72,6 @@ class MdkVideoPlayerPlatform {
 
   void onSubtitleText(int playerId,
       void Function(double start, double end, List<String> text)? callback) {}
+
+  Future<void> setVulkan(int playerId, bool value) async {}
 }

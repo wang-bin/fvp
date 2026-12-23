@@ -743,6 +743,23 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
     _players[playerId]?.onSubtitleText(callback);
   }
 
+  Future<void> setVulkan(int playerId, bool value) async {
+    if (Platform.operatingSystem != 'android' &&
+        Platform.operatingSystem != 'ohos') {
+      return;
+    }
+    final player = _players[playerId];
+    if (player == null) {
+      return;
+    }
+    final params = _platformViewParams[playerId];
+    if (params != null) {
+      params['vulkan'] = value;
+    }
+    await FvpPlatform.instance.setVulkan(
+        player.nativeHandle, player.textureId.value ?? playerId, value);
+  }
+
   Future<void> _seekToWithFlags(
       int playerId, Duration position, mdk.SeekFlag flags) async {
     final player = _players[playerId];

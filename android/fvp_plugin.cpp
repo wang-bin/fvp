@@ -30,10 +30,49 @@ public:
     jobject surface = nullptr;
     void* vo_opaque = nullptr; // can change by TextureRegistry.SurfaceProducer.Callback
     bool directSurface = false; // decoder renders into the surface, no GL renderer
+    bool vulkan = false;
+    jlong handle = 0;
 private:
 };
 
 static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
+
+static shared_ptr<TexturePlayer> FindPlayer(jlong tex_id, jlong handle)
+{
+    if (auto it = players.find(tex_id); it != players.end()) {
+        return it->second;
+    }
+    if (handle) {
+        for ([[maybe_unused]] auto& [id, player] : players) {
+            if (player->handle == handle) {
+                return player;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Same sequence as mdk-android MDKPlayerJNI ApplySurface: drop the current
+// surface, select Vulkan or GL, then attach again.
+static void ApplySurface(TexturePlayer& player, bool destroySurface = false)
+{
+    if (player.directSurface || !player.surface) {
+        return;
+    }
+    if (destroySurface) {
+        player.updateNativeSurface(nullptr, 0, 0);
+    }
+    if (player.vulkan) {
+        player.setProperty("video.decoder", "surface=1:image=1"); // Import decoder AHardwareBuffers into Vulkan.
+        mdk::VulkanRenderAPI api{};
+        player.setRenderAPI(&api, player.surface);
+    } else {
+        mdk::GLRenderAPI api{};
+        player.setRenderAPI(&api, player.surface);
+    }
+    player.updateNativeSurface(player.surface, player.width, player.height);
+    player.vo_opaque = player.surface;
+}
 
 
 extern "C" {
@@ -86,6 +125,8 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
     }
     assert(surface && "null surface");
     auto player = make_shared<TexturePlayer>(player_handle);
+    player->handle = player_handle;
+    player->vulkan = vulkan;
     clog << __func__ << endl;
     if (tunnel) {
         // MediaCodec writes into the surface's buffer queue itself: no GL
@@ -99,16 +140,30 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
             {"AMediaCodec:dv=1:image=0:surface=" + std::to_string((intptr_t)player->surface)});
     } else {
         player->surface = env->NewGlobalRef(surface);
-        if (vulkan) {
-            mdk::VulkanRenderAPI api{};
-            player->setRenderAPI(&api, player->surface);
-        }
-        player->updateNativeSurface(player->surface, w, h);
-        player->vo_opaque = player->surface;
+        player->width = w;
+        player->height = h;
+        ApplySurface(*player);
     }
     player->width = w;
     player->height = h;
     players[tex_id] = player;
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_mediadevkit_fvp_FvpPlugin_nativeSetVulkan(JNIEnv *env, jobject thiz, jlong tex_id,
+                                                   jlong player_handle, jboolean vulkan) {
+    if (auto player = FindPlayer(tex_id, player_handle)) {
+        if (player->vulkan == !!vulkan) {
+            return;
+        }
+        player->vulkan = vulkan;
+        if (player->surface) {
+            ApplySurface(*player, true);
+        }
+    } else {
+        clog << "player not found for SetVulkan textureId " + std::to_string(tex_id) << endl;
+    }
 }
 
 extern "C"

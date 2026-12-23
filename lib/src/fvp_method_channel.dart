@@ -24,7 +24,8 @@ class MethodChannelFvp extends FvpPlatform {
 
   @override
   Future<int> createTexture(
-      int playerHandle, int width, int height, bool tunnel, {bool vulkan = false}) async {
+      int playerHandle, int width, int height, bool tunnel,
+      {bool vulkan = false}) async {
     final tex = await methodChannel.invokeMethod('CreateRT', {
       "player": playerHandle,
       "width": width,
@@ -47,6 +48,15 @@ class MethodChannelFvp extends FvpPlatform {
   Future<void> setMixWithOthers(bool mixWithOthers) async {
     await methodChannel.invokeMethod('MixWithOthers', {
       "value": mixWithOthers,
+    });
+  }
+
+  @override
+  Future<void> setVulkan(int playerHandle, int textureId, bool vulkan) async {
+    await methodChannel.invokeMethod('SetVulkan', {
+      "player": playerHandle,
+      "texture": textureId,
+      "vulkan": vulkan,
     });
   }
 }
