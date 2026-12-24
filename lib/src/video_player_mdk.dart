@@ -133,6 +133,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
   static int _lowLatency = 0;
   static int _seekFlags = mdk.SeekFlag.fromStart | mdk.SeekFlag.inCache;
   static List<String>? _decoders;
+  static bool _audioDisabled = false;
   static final _mdkLog = Logger('mdk');
   // _prevImpl: required if registerWith() can be invoked multiple times by user
   static VideoPlayerPlatform? _prevImpl;
@@ -142,6 +143,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
 
   [options] can be
   "video.decoders": a list of decoder names. supported decoders: https://github.com/wang-bin/mdk-sdk/wiki/Decoders
+  "audio.disabled": true to never open an audio track, decoder or renderer.
   "maxWidth", "maxHeight": texture max size. if not set, video frame size is used. a small value can reduce memory cost, but may result in lower image quality.
  */
   static void registerVideoPlayerPlatformsWith({dynamic options}) {
@@ -175,6 +177,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
       _globalOpts = options['global'];
       // TODO: _env => putenv
       _decoders = options['video.decoders'];
+      _audioDisabled = (options['audio.disabled'] ?? false) as bool;
       _subtitleFontFile = options['subtitleFontFile'];
     }
 
@@ -390,6 +393,11 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
       player.setProperty('avio.headers', headers);
     }
     player.media = uri;
+    if (_audioDisabled) {
+      // After setMedia(), which resets the active tracks, and before prepare(),
+      // which opens the decoder and the renderer of the first audio track.
+      player.activeAudioTracks = const [];
+    }
     if (cancellation?.isCancelled ?? false) {
       return _finishCancelledCreate(player);
     }

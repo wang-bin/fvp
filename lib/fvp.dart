@@ -22,6 +22,8 @@ export 'src/create_cancellation.dart'
 ///
 /// "video.decoders": a list of decoder names. supported decoders: https://github.com/wang-bin/mdk-sdk/wiki/Decoders
 ///
+/// 'audio.disabled': bool. default is false. true: never open an audio track, for videos that are always silent. Unlike volume 0, or setAudioTracks([]) after initialization, no audio decoder or renderer is created.
+///
 /// "maxWidth", "maxHeight": texture max size. if not set, video frame size is used. a small value can reduce memory cost, but may result in lower image quality.
 ///
 /// 'lowLatency': int. default is 0. reduce network stream latency. 1: for vod. 2: for live stream, may drop frames to ensure the latest content is displayed
