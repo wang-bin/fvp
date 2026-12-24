@@ -467,6 +467,44 @@ FVP_EXPORT void MdkCallbacksUnregisterPort(int64_t handle)
     players.erase(it);
 }
 
+// Stops and deletes the native player in its own thread, then posts true to
+// send_port. Both can wait for a media thread, and must not block the caller,
+// i.e. the UI thread. This is not done in a dart isolate, because an isolate
+// that is blocked here also blocks the shutdown of the dart vm.
+// Players are closed one at a time, as if the caller did it. So a close that
+// never finishes also keeps the players closed later.
+FVP_EXPORT void MdkPlayerClose(int64_t handle, void* post_c_object, int64_t send_port)
+{
+    shared_ptr<Player> player;
+    if (const auto it = players.find(handle); it != players.cend()) {
+        player = std::move(it->second);
+        players.erase(it);
+    }
+    const auto postCObject = reinterpret_cast<bool(*)(Dart_Port, Dart_CObject*)>(post_c_object);
+    const auto postGeneration = currentDartPostGeneration();
+    thread([=, player = std::move(player)]() mutable {
+        if (player)
+            player->stopCallbacks(); // a callback waiting for a dart reply can block the stop
+        {
+            static mutex closeMutex;
+            const scoped_lock lock(closeMutex);
+            auto api = reinterpret_cast<const mdkPlayerAPI*>(handle);
+            api->setState(api->object, MDK_State_Stopped);
+            player.reset(); // resets the callbacks of the native player, so must be done before delete
+            mdkPlayerAPI_delete(&api);
+        }
+
+        Dart_CObject msg{
+            .type = Dart_CObject_kBool,
+            .value = {
+                .as_bool = true,
+            }
+        };
+        if (!postToDart(postCObject, send_port, &msg, postGeneration))
+            clog << "MdkPlayerClose postCObject error" << endl;
+    }).detach();
+}
+
 #ifdef _WIN32
 FVP_EXPORT void MdkCallbacksShutdown()
 {

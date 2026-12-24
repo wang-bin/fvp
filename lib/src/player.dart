@@ -27,7 +27,6 @@ class Player {
   final ValueNotifier<int?> textureId = ValueNotifier<int?>(null);
 
   Player() {
-    _pp.value = _player;
     _receivePort.listen((message) async {
       final type = message[0] as int;
       final rep = calloc<_CallbackReply>();
@@ -174,27 +173,30 @@ class Player {
   void dispose() => unawaited(disposeAsync());
 
   /// Release resources and wait for native teardown to finish.
-  Future<void> disposeAsync() async {
-    if (_pp == nullptr) {
-      textureId.dispose();
-      return;
-    }
+  ///
+  /// The native player is stopped and deleted in its own thread, because both
+  /// can wait for a media thread. If that thread never answers, the UI is not
+  /// blocked, but this player and the ones disposed later leak, and the
+  /// returned future never completes. Use [Future.timeout] to detect it.
+  Future<void> disposeAsync() =>
+      _disposal ??= _dispose().onError((Object error, StackTrace stackTrace) {
+        _disposal = null; // the texture is not released, allow to retry
+        return Future<void>.error(error, stackTrace);
+      });
+
+  Future<void> _dispose() async {
     await updateTexture(width: -1);
-    state = PlaybackState.stopped;
-    Libfvp.unregisterPort(nativeHandle);
-    _eventCb.close();
-    Libfvp.unregisterType(nativeHandle, 0);
-    _stateCb.close();
-    Libfvp.unregisterType(nativeHandle, 1);
-    _statusCb.close();
-    Libfvp.unregisterType(nativeHandle, 2);
-
+    _state = PlaybackState.stopped;
     _receivePort.close();
-
-    Libmdk.instance.mdkPlayerAPI_delete(_pp);
-    calloc.free(_pp);
-    _pp = nullptr;
+    _eventCb.close();
+    _stateCb.close();
+    _statusCb.close();
     textureId.dispose();
+
+    final closed = ReceivePort();
+    Libfvp.closePlayer(nativeHandle, NativeApi.postCObject.cast(),
+        closed.sendPort.nativePort);
+    await closed.first;
   }
 
   /// Release current texture then create a new one for current [media], and update [textureId].
@@ -820,7 +822,7 @@ class Player {
   }
 
   final _player = Libmdk.instance.mdkPlayerAPI_new();
-  var _pp = calloc<Pointer<mdkPlayerAPI>>();
+  Future<void>? _disposal;
 
   bool _live = false;
   var _videoSize = Completer<ui.Size?>();
