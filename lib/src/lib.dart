@@ -67,6 +67,9 @@ abstract class Libfvp {
   static final unregisterPort =
       instance.lookupFunction<Void Function(Int64), void Function(int)>(
           'MdkCallbacksUnregisterPort');
+  static final closePlayer = instance.lookupFunction<
+      Void Function(Int64, Pointer<Void>, Int64),
+      void Function(int, Pointer<Void>, int)>('MdkPlayerClose');
   static final registerType = instance.lookupFunction<
       Void Function(Int64, Int, Bool),
       void Function(int, int, bool)>('MdkCallbacksRegisterType');

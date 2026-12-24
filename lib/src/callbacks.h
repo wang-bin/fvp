@@ -21,6 +21,7 @@
 FVP_EXPORT void MdkSetKey(const char* key);
 FVP_EXPORT void MdkCallbacksRegisterPort(int64_t handle, void* post_c_object, int64_t send_port);
 FVP_EXPORT void MdkCallbacksUnregisterPort(int64_t handle);
+FVP_EXPORT void MdkPlayerClose(int64_t handle, void* post_c_object, int64_t send_port); // stop and delete without blocking the caller
 #ifdef _WIN32
 FVP_EXPORT void MdkCallbacksStartup();
 FVP_EXPORT void MdkCallbacksShutdown();
